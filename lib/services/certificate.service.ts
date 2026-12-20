@@ -1,14 +1,23 @@
-import  api  from "./api.client";
+import api from "./api.client";
+import type { CertificateDomain } from "@/lib/constants/certificate-domains";
+import type { TemplateField } from "@/lib/certificate-layout";
+
+// Generating a certificate renders an image (headless Chromium for HTML templates)
+// and uploads it; a cold start can exceed the default 30s client timeout, which made
+// the admin see an error even though the certificate was issued.
+const GENERATION_TIMEOUT_MS = 120_000;
 
 export interface CertificateRequest {
   _id: string;
+  // null when the user account was deleted
   userId: {
     _id: string;
-    name: string;
-    email: string;
-    identifier: string;
-  };
-  domain: "web-dev" | "app-dev" | "cloud" | "devops"| 'machine-learning' | 'data-science';
+    name?: string;
+    email?: string;
+    identifier?: string;
+  } | null;
+  domain: CertificateDomain;
+  institutionName?: string | null;
   status: "pending" | "approved" | "rejected";
   rejectionReason?: string;
   adminId?: string;
@@ -19,8 +28,9 @@ export interface CertificateRequest {
 
 export interface Certificate {
   _id: string;
-  userId: string;
-  domain: "web-dev" | "app-dev" | "cloud" | "devops" | 'machine-learning' | 'data-science';
+  // populated by GET /admin/certificates/issued (null if the user was deleted)
+  userId: { _id: string; name?: string; email?: string; identifier?: string } | string | null;
+  domain: CertificateDomain;
   domainCode: string;
   certificateId: string;
   certificateNumber: string;
@@ -33,8 +43,9 @@ export interface Certificate {
 
 export interface IssueDirectDto {
   email: string;
-  domain: "web-dev" | "app-dev" | "cloud" | "devops" | 'machine-learning' | 'data-science';
+  domain: CertificateDomain;
   overrideName?: string;
+  overrideInstitution?: string;
 }
 
 export type CertificateTemplateMode = "default" | "image" | "html";
@@ -44,6 +55,9 @@ export interface CertificateTemplate {
   name: string;
   mode: CertificateTemplateMode;
   backgroundImageUrl?: string | null;
+  imageWidth?: number;
+  imageHeight?: number;
+  fields?: TemplateField[];
   htmlTemplate?: string | null;
   isActive: boolean;
   createdBy?: string;
@@ -56,6 +70,13 @@ export interface CreateCertificateTemplateDto {
   mode: CertificateTemplateMode;
   backgroundImageBase64?: string;
   htmlTemplate?: string;
+  fields?: TemplateField[];
+}
+
+export interface UpdateCertificateTemplateDto {
+  name?: string;
+  fields?: TemplateField[];
+  backgroundImageBase64?: string;
 }
 
 class CertificateService {
@@ -114,7 +135,9 @@ class CertificateService {
   async approveCertificateRequest(requestId: string) {
     try {
       const response = await api.post(
-        `/admin/certificates/${requestId}/approve`
+        `/admin/certificates/${requestId}/approve`,
+        undefined,
+        { timeout: GENERATION_TIMEOUT_MS }
       );
       return response.data.data;
     } catch (error) {
@@ -145,7 +168,9 @@ class CertificateService {
    */
   async issueDirectCertificate(dto: IssueDirectDto) {
     try {
-      const response = await api.post("/admin/certificates/issue-direct", dto);
+      const response = await api.post("/admin/certificates/issue-direct", dto, {
+        timeout: GENERATION_TIMEOUT_MS,
+      });
       return response.data.data;
     } catch (error) {
       throw error;
@@ -174,6 +199,14 @@ class CertificateService {
     } catch (error) {
       throw error;
     }
+  }
+
+  /**
+   * Admin: Re-send the certificate email to its owner
+   */
+  async resendCertificateEmail(certificateId: string) {
+    const response = await api.post(`/admin/certificates/${certificateId}/resend-email`);
+    return response.data as { success: boolean; message: string };
   }
 
   /**
@@ -210,6 +243,26 @@ class CertificateService {
     } catch (error) {
       throw error;
     }
+  }
+
+  /**
+   * Admin: Update a template (name, field layout, background image)
+   */
+  async updateCertificateTemplate(id: string, dto: UpdateCertificateTemplateDto) {
+    const response = await api.put(`/admin/certificate-templates/${id}`, dto);
+    return response.data.data as CertificateTemplate;
+  }
+
+  /**
+   * Admin: Render a real preview PNG (sample learner) – pass fields to preview unsaved changes
+   */
+  async previewCertificateTemplate(id: string, fields?: TemplateField[]) {
+    const response = await api.post(
+      `/admin/certificate-templates/${id}/preview`,
+      { fields },
+      { timeout: GENERATION_TIMEOUT_MS }
+    );
+    return response.data.data.imageDataUrl as string;
   }
 
   /**

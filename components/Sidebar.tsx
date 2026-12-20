@@ -142,7 +142,7 @@ const navItems: NavItem[] = [
         path: "/certificates/issue-direct",
       },
       {
-        name: "Templates",
+        name: "Designer",
         icon: ImageIcon,
         path: "/certificates/templates",
       },

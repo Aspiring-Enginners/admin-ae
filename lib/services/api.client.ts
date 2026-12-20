@@ -172,7 +172,11 @@ export const handleApiError = (error: unknown): string => {
   if (axios.isAxiosError(error)) {
     const data = error.response?.data as any;
     if (data) {
-      return data.message || data.error?.message || data.error || "An error occurred";
+      const message = data.message || data.error?.message || data.error || "An error occurred";
+      // class-validator returns an array of messages
+      return Array.isArray(message) ? message.join(", ") : String(message);
+    } else if (error.code === "ECONNABORTED") {
+      return "The server took too long to respond. The action may still have completed – refresh before retrying.";
     } else if (error.request) {
       return "No response from server. Please check your connection.";
     }

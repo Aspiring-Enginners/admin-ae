@@ -22,12 +22,17 @@ import { toast } from "sonner";
 import { AlertCircle, Info, Loader2 } from "lucide-react";
 import { certificateService } from "@/lib/services/certificate.service";
 import { handleApiError } from "@/lib/services/api.client";
+import {
+  CERTIFICATE_DOMAINS,
+  type CertificateDomain,
+} from "@/lib/constants/certificate-domains";
 
 export default function IssueCertificatePage() {
   const [formData, setFormData] = useState({
     email: "",
     domain: "",
     overrideName: "",
+    overrideInstitution: "",
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,18 +60,15 @@ export default function IssueCertificatePage() {
       setLoading(true);
       setError(null);
       const data = await certificateService.issueDirectCertificate({
-        email: formData.email,
-        domain: formData.domain as
-          | "web-dev"
-          | "app-dev"
-          | "cloud"
-          | "devops"
-          | "machine-learning"
-          | "data-science",
-        overrideName: formData.overrideName || undefined,
+        email: formData.email.trim(),
+        domain: formData.domain as CertificateDomain,
+        overrideName: formData.overrideName.trim() || undefined,
+        overrideInstitution: formData.overrideInstitution.trim() || undefined,
       });
-      toast.success(`Certificate issued! ID: ${data.certificateId}`);
-      setFormData({ email: "", domain: "", overrideName: "" });
+      toast.success(
+        `Certificate ${data.certificateNumber} issued and emailed to ${formData.email.trim()}`
+      );
+      setFormData({ email: "", domain: "", overrideName: "", overrideInstitution: "" });
     } catch (err) {
       const message = handleApiError(err);
       setError(message);
@@ -126,7 +128,7 @@ export default function IssueCertificatePage() {
                     required
                   />
                   <p className="text-xs text-gray-500 mt-2">
-                    Certificate will be issued to this email's account
+                    Certificate will be issued to this email&apos;s account
                   </p>
                 </div>
 
@@ -139,12 +141,11 @@ export default function IssueCertificatePage() {
                       <SelectValue placeholder="Select a domain" />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="web-dev">Web Development</SelectItem>
-                      <SelectItem value="app-dev">App Development</SelectItem>
-                      <SelectItem value="cloud">Cloud Computing</SelectItem>
-                      <SelectItem value="devops">DevOps Engineering</SelectItem>
-                      <SelectItem value="machine-learning">Machine Learning</SelectItem>
-                      <SelectItem value="data-science">Data Science</SelectItem>
+                      {CERTIFICATE_DOMAINS.map((domain) => (
+                        <SelectItem key={domain.value} value={domain.value}>
+                          {domain.label}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -166,8 +167,29 @@ export default function IssueCertificatePage() {
                     className="mt-2"
                   />
                   <p className="text-xs text-gray-500 mt-2">
-                    If set, this name will appear on the certificate instead of the user's
+                    If set, this name will appear on the certificate instead of the user&apos;s
                     registered name
+                  </p>
+                </div>
+
+                <div>
+                  <Label htmlFor="overrideInstitution" className="font-medium">
+                    Institution (Optional)
+                  </Label>
+                  <Input
+                    id="overrideInstitution"
+                    name="overrideInstitution"
+                    placeholder="e.g. Haldia Institute of Technology"
+                    value={formData.overrideInstitution}
+                    onChange={(event) => {
+                      setError(null);
+                      handleInputChange(event);
+                    }}
+                    disabled={loading}
+                    className="mt-2"
+                  />
+                  <p className="text-xs text-gray-500 mt-2">
+                    Printed on templates that use the institution placeholder
                   </p>
                 </div>
 
@@ -215,7 +237,11 @@ export default function IssueCertificatePage() {
                 </li>
                 <li className="flex gap-2">
                   <span className="text-blue-600 font-bold shrink-0">•</span>
-                  <span>Both records are created for audit</span>
+                  <span>An approved request is recorded for audit, and any pending request for the same domain is closed</span>
+                </li>
+                <li className="flex gap-2">
+                  <span className="text-blue-600 font-bold shrink-0">•</span>
+                  <span>The learner receives the certificate by email</span>
                 </li>
               </ul>
             </CardContent>

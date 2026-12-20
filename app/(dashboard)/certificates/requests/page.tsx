@@ -31,15 +31,9 @@ import {
   certificateService,
   type CertificateRequest,
 } from "@/lib/services/certificate.service";
+import { handleApiError } from "@/lib/services/api.client";
+import { getDomainLabel } from "@/lib/constants/certificate-domains";
 
-const domainNames: Record<string, string> = {
-  "web-dev": "Web Development",
-  "app-dev": "App Development",
-  cloud: "Cloud Computing",
-  devops: "DevOps Engineering",
-  "machine-learning": "Machine Learning",
-  "data-science": "Data Science",
-};
 
 export default function CertificateRequestsPage() {
   const [requests, setRequests] = useState<CertificateRequest[]>([]);
@@ -59,7 +53,7 @@ export default function CertificateRequestsPage() {
       const data = await certificateService.getAllCertificateRequests(status);
       setRequests(data || []);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to fetch requests");
+      toast.error(handleApiError(err));
     } finally {
       setLoading(false);
     }
@@ -68,14 +62,18 @@ export default function CertificateRequestsPage() {
   const handleApprove = async (requestId: string) => {
     try {
       setApproving(requestId);
-      await certificateService.approveCertificateRequest(requestId);
+      const certificate = await certificateService.approveCertificateRequest(requestId);
 
       setRequests((prev) =>
         prev.map((req) => (req._id === requestId ? { ...req, status: "approved" } : req))
       );
-      toast.success("Certificate request approved");
+      toast.success(
+        certificate?.certificateNumber
+          ? `Certificate ${certificate.certificateNumber} issued and emailed to the learner`
+          : "Certificate request approved"
+      );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to approve request");
+      toast.error(handleApiError(err));
     } finally {
       setApproving(null);
     }
@@ -87,7 +85,7 @@ export default function CertificateRequestsPage() {
 
     try {
       setRejecting(requestId);
-      await certificateService.rejectCertificateRequest(requestId, reason);
+      await certificateService.rejectCertificateRequest(requestId, reason.trim() || undefined);
 
       setRequests((prev) =>
         prev.map((req) =>
@@ -96,7 +94,7 @@ export default function CertificateRequestsPage() {
       );
       toast.success("Certificate request rejected");
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to reject request");
+      toast.error(handleApiError(err));
     } finally {
       setRejecting(null);
     }
@@ -169,11 +167,22 @@ export default function CertificateRequestsPage() {
                     <TableRow key={request._id}>
                       <TableCell>
                         <div>
-                          <p className="font-medium text-gray-900">{request.userId.name}</p>
-                          <p className="text-xs text-gray-500">{request.userId.email}</p>
+                          {request.userId ? (
+                            <>
+                              <p className="font-medium text-gray-900">
+                                {request.userId.name || request.userId.identifier || "Unnamed user"}
+                              </p>
+                              <p className="text-xs text-gray-500">{request.userId.email}</p>
+                            </>
+                          ) : (
+                            <p className="text-sm text-gray-400 italic">Deleted user</p>
+                          )}
+                          {request.institutionName ? (
+                            <p className="text-xs text-gray-500">{request.institutionName}</p>
+                          ) : null}
                         </div>
                       </TableCell>
-                      <TableCell>{domainNames[request.domain]}</TableCell>
+                      <TableCell>{getDomainLabel(request.domain)}</TableCell>
                       <TableCell>
                         <Badge variant="outline" className={getStatusBadgeClass(request.status)}>
                           {request.status.charAt(0).toUpperCase() + request.status.slice(1)}
@@ -186,7 +195,7 @@ export default function CertificateRequestsPage() {
                             <Button
                               size="sm"
                               onClick={() => void handleApprove(request._id)}
-                              disabled={approving === request._id}
+                              disabled={approving === request._id || !request.userId}
                               className="flex items-center gap-1"
                             >
                               {approving === request._id ? (
@@ -200,7 +209,7 @@ export default function CertificateRequestsPage() {
                               size="sm"
                               variant="destructive"
                               onClick={() => void handleReject(request._id)}
-                              disabled={rejecting === request._id}
+                              disabled={rejecting === request._id || approving === request._id}
                               className="flex items-center gap-1"
                             >
                               {rejecting === request._id ? (

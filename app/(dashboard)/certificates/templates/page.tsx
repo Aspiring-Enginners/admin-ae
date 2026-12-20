@@ -1,526 +1,858 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  Bold,
+  Check,
+  Eye,
+  ImageUp,
+  Italic,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Save,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { toast } from "sonner";
-import {
-  Loader2,
-  Plus,
-  RefreshCw,
-  ShieldCheck,
-  Trash2,
-  Upload,
-  Image as ImageIcon,
-  Code2,
-} from "lucide-react";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { DesignerCanvas } from "@/components/certificates/DesignerCanvas";
 import {
   certificateService,
   type CertificateTemplate,
-  type CertificateTemplateMode,
 } from "@/lib/services/certificate.service";
+import { handleApiError } from "@/lib/services/api.client";
+import {
+  FIELD_META,
+  FIELD_ORDER,
+  clamp01,
+  type TemplateField,
+  type TemplateFieldKey,
+  type TemplateFontFamily,
+  type TemplateTextAlign,
+} from "@/lib/certificate-layout";
 
-const DEFAULT_FORM = {
+interface Draft {
+  id: string | null;
+  name: string;
+  imageSrc: string | null;
+  imageWidth: number;
+  imageHeight: number;
+  /** set when a new background was chosen but not saved yet */
+  pendingImageBase64: string | null;
+  fields: TemplateField[];
+}
+
+const EMPTY_DRAFT: Draft = {
+  id: null,
   name: "",
-  mode: "default" as CertificateTemplateMode,
-  backgroundImageBase64: "",
-  htmlTemplate: "",
+  imageSrc: null,
+  imageWidth: 1414,
+  imageHeight: 1000,
+  pendingImageBase64: null,
+  fields: [],
 };
 
-const modeLabel: Record<CertificateTemplateMode, string> = {
-  default: "Default SVG",
-  image: "Image Background",
-  html: "HTML Layout",
-};
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 
-const modeBadgeClass: Record<CertificateTemplateMode, string> = {
-  default: "bg-gray-100 text-gray-800 border-gray-200",
-  image: "bg-blue-100 text-blue-800 border-blue-200",
-  html: "bg-violet-100 text-violet-800 border-violet-200",
-};
+const readFile = (file: File) =>
+  new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Could not read the image file"));
+    reader.readAsDataURL(file);
+  });
 
-const safePreviewHtml = `
-<div style="width:1200px;height:850px;position:relative;background:#0f172a;color:#fff;font-family:Arial,sans-serif;overflow:hidden;">
-  <div style="position:absolute;inset:0;background:linear-gradient(135deg,#0f172a,#1e293b);"></div>
-  <div style="position:relative;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:80px;">
-    <div style="font-size:22px;letter-spacing:.3em;text-transform:uppercase;color:#cbd5e1;margin-bottom:32px;">Certificate of Completion</div>
-    <div style="font-size:72px;font-weight:700;line-height:1.1;margin-bottom:18px;">{{userName}}</div>
-    <div style="font-size:30px;color:#bfdbfe;margin-bottom:24px;">{{courseName}}</div>
-    <div style="font-size:18px;color:#cbd5e1;max-width:760px;line-height:1.6;">
-      Awarded for successfully completing the program
-    </div>
-    <div style="margin-top:42px;font-size:16px;color:#94a3b8;">Certificate No: {{certificateNumber}}</div>
-  </div>
-</div>`;
+const readImageSize = (src: string) =>
+  new Promise<{ width: number; height: number }>((resolve, reject) => {
+    const img = new window.Image();
+    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
+    img.onerror = () => reject(new Error("This file is not a readable image"));
+    img.src = src;
+  });
 
-export default function CertificateTemplatesPage() {
+export default function CertificateDesignerPage() {
   const [templates, setTemplates] = useState<CertificateTemplate[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [pendingActionId, setPendingActionId] = useState<string | null>(null);
-  const [form, setForm] = useState(DEFAULT_FORM);
+  const [loadingList, setLoadingList] = useState(true);
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const [dirty, setDirty] = useState(false);
+  const [selectedKey, setSelectedKey] = useState<TemplateFieldKey | null>(null);
+  const [busy, setBusy] = useState<null | "save" | "preview" | "activate" | string>(null);
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null);
 
-  const htmlTemplateHints = useMemo(
-    () => [
-      "Place {{userName}} in the main name block or centered title area.",
-      "Place {{courseName}} under the name as the domain/course heading.",
-      "Use {{certificateNumber}} and {{issuedDate}} in a footer or signature row.",
-      "Keep the design at 1200x850 for best rendering results.",
-    ],
-    []
-  );
+  const selectedField = draft.fields.find((f) => f.key === selectedKey) ?? null;
+  const activeTemplate = templates.find((t) => t.isActive) ?? null;
+  const isDraftActive = Boolean(draft.id && activeTemplate?._id === draft.id);
 
-  const fetchTemplates = async () => {
+  // ─── Data ────────────────────────────────────────────────────────────────
+
+  const fetchTemplates = useCallback(async () => {
     try {
-      setLoading(true);
-      const data = await certificateService.listCertificateTemplates();
-      setTemplates(data || []);
+      setLoadingList(true);
+      setTemplates(await certificateService.listCertificateTemplates());
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to load templates"
-      );
+      toast.error(handleApiError(error));
     } finally {
-      setLoading(false);
+      setLoadingList(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     void fetchTemplates();
+  }, [fetchTemplates]);
+
+  // Warn before leaving with unsaved changes
+  useEffect(() => {
+    if (!dirty) return;
+    const handler = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", handler);
+    return () => window.removeEventListener("beforeunload", handler);
+  }, [dirty]);
+
+  const confirmDiscard = () => !dirty || confirm("Discard unsaved changes to this design?");
+
+  const updateDraft = (patch: Partial<Draft>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+    setDirty(true);
+  };
+
+  const updateField = useCallback((key: TemplateFieldKey, patch: Partial<TemplateField>) => {
+    setDraft((prev) => ({
+      ...prev,
+      fields: prev.fields.map((f) => (f.key === key ? { ...f, ...patch } : f)),
+    }));
+    setDirty(true);
   }, []);
 
-  const resetForm = () => setForm(DEFAULT_FORM);
+  const removeField = useCallback((key: TemplateFieldKey) => {
+    setDraft((prev) => ({ ...prev, fields: prev.fields.filter((f) => f.key !== key) }));
+    setSelectedKey((current) => (current === key ? null : current));
+    setDirty(true);
+  }, []);
 
-  const handleFileUpload = async (file?: File) => {
-    if (!file) return;
-
-    if (!["image/png", "image/jpeg", "image/jpg", "image/webp"].includes(file.type)) {
-      toast.error("Please upload a PNG, JPG, or WebP image");
+  const addField = (key: TemplateFieldKey) => {
+    if (draft.fields.some((f) => f.key === key)) {
+      setSelectedKey(key);
       return;
     }
-
-    const base64 = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ""));
-      reader.onerror = () => reject(new Error("Unable to read image file"));
-      reader.readAsDataURL(file);
-    });
-
-    setForm((prev) => ({ ...prev, backgroundImageBase64: base64 }));
+    updateDraft({ fields: [...draft.fields, { key, ...FIELD_META[key].defaults }] });
+    setSelectedKey(key);
   };
 
-  const handleCreateTemplate = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  // ─── Keyboard: arrows nudge, Delete removes ─────────────────────────────
 
-    try {
-      setSaving(true);
-
-      const payload = {
-        name: form.name.trim(),
-        mode: form.mode,
-        backgroundImageBase64: form.mode === "image" ? form.backgroundImageBase64 : undefined,
-        htmlTemplate: form.mode === "html" ? form.htmlTemplate : undefined,
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!selectedKey) return;
+      const target = e.target as HTMLElement;
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable) return;
+      const field = draft.fields.find((f) => f.key === selectedKey);
+      if (!field) return;
+      const step = e.shiftKey ? 0.01 : 0.002;
+      const moves: Record<string, [number, number]> = {
+        ArrowLeft: [-step, 0],
+        ArrowRight: [step, 0],
+        ArrowUp: [0, -step],
+        ArrowDown: [0, step],
       };
+      if (moves[e.key]) {
+        e.preventDefault();
+        const [dx, dy] = moves[e.key];
+        updateField(selectedKey, { x: clamp01(field.x + dx), y: clamp01(field.y + dy) });
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        removeField(selectedKey);
+      } else if (e.key === "Escape") {
+        setSelectedKey(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedKey, draft.fields, updateField, removeField]);
 
-      await certificateService.createCertificateTemplate(payload);
-      toast.success("Certificate template created");
-      resetForm();
-      await fetchTemplates();
+  // ─── Actions ─────────────────────────────────────────────────────────────
+
+  const handleFile = async (file: File) => {
+    if (!["image/png", "image/jpeg", "image/jpg", "image/webp"].includes(file.type)) {
+      toast.error("Please upload a PNG, JPG or WebP image");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      toast.error("Image is larger than 8 MB – export it at a smaller size");
+      return;
+    }
+    try {
+      const dataUrl = await readFile(file);
+      const size = await readImageSize(dataUrl);
+      const isNew = !draft.imageSrc;
+      updateDraft({
+        imageSrc: dataUrl,
+        imageWidth: size.width,
+        imageHeight: size.height,
+        pendingImageBase64: dataUrl,
+        name: draft.name || file.name.replace(/\.[^.]+$/, ""),
+        // Start a new design with the two fields every certificate needs
+        fields: isNew && draft.fields.length === 0
+          ? (["userName", "courseName"] as TemplateFieldKey[]).map((key) => ({ key, ...FIELD_META[key].defaults }))
+          : draft.fields,
+      });
+      if (isNew) setSelectedKey("userName");
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to create template"
-      );
-    } finally {
-      setSaving(false);
+      toast.error(error instanceof Error ? error.message : "Could not load image");
     }
   };
 
-  const handleActivate = async (id: string) => {
+  const openTemplate = (template: CertificateTemplate) => {
+    if (!confirmDiscard()) return;
+    if (template.mode !== "image") {
+      toast.info("Only image designs can be edited here. You can still set this template as active.");
+      return;
+    }
+    setDraft({
+      id: template._id,
+      name: template.name,
+      imageSrc: template.backgroundImageUrl ?? null,
+      imageWidth: template.imageWidth ?? 1200,
+      imageHeight: template.imageHeight ?? 850,
+      pendingImageBase64: null,
+      fields: template.fields ?? [],
+    });
+    setSelectedKey(null);
+    setDirty(false);
+  };
+
+  const newDesign = () => {
+    if (!confirmDiscard()) return;
+    setDraft(EMPTY_DRAFT);
+    setSelectedKey(null);
+    setDirty(false);
+  };
+
+  /** Create or update. Returns the saved template id. */
+  const save = async (silent = false): Promise<string | null> => {
+    if (!draft.imageSrc) {
+      toast.error("Upload a certificate design first");
+      return null;
+    }
+    if (!draft.fields.some((f) => f.key === "userName")) {
+      toast.error("Add the learner name to the design before saving");
+      return null;
+    }
+    const name = draft.name.trim() || "Untitled design";
     try {
-      setPendingActionId(id);
-      await certificateService.activateCertificateTemplate(id);
-      toast.success("Template activated");
+      let saved: CertificateTemplate;
+      if (draft.id) {
+        saved = await certificateService.updateCertificateTemplate(draft.id, {
+          name,
+          fields: draft.fields,
+          backgroundImageBase64: draft.pendingImageBase64 ?? undefined,
+        });
+      } else {
+        saved = await certificateService.createCertificateTemplate({
+          name,
+          mode: "image",
+          backgroundImageBase64: draft.pendingImageBase64 ?? undefined,
+          fields: draft.fields,
+        });
+      }
+      setDraft((prev) => ({
+        ...prev,
+        id: saved._id,
+        name: saved.name,
+        imageSrc: saved.backgroundImageUrl ?? prev.imageSrc,
+        imageWidth: saved.imageWidth ?? prev.imageWidth,
+        imageHeight: saved.imageHeight ?? prev.imageHeight,
+        pendingImageBase64: null,
+      }));
+      setDirty(false);
+      if (!silent) toast.success("Design saved");
+      void fetchTemplates();
+      return saved._id;
+    } catch (error) {
+      toast.error(handleApiError(error));
+      return null;
+    }
+  };
+
+  const handleSave = async () => {
+    setBusy("save");
+    await save();
+    setBusy(null);
+  };
+
+  const handlePreview = async () => {
+    setBusy("preview");
+    try {
+      // A new design or a replaced background must be uploaded before the server can render it
+      const id = !draft.id || draft.pendingImageBase64 ? await save(true) : draft.id;
+      if (!id) return;
+      setPreviewSrc(await certificateService.previewCertificateTemplate(id, draft.fields));
+    } catch (error) {
+      toast.error(handleApiError(error));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleActivate = async (id: string | null = draft.id) => {
+    setBusy(id ? `activate-${id}` : "activate");
+    try {
+      let targetId = id;
+      if (!targetId || (targetId === draft.id && dirty)) targetId = await save(true);
+      if (!targetId) return;
+      await certificateService.activateCertificateTemplate(targetId);
+      toast.success("New certificates will now use this design");
       await fetchTemplates();
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to activate template"
-      );
+      toast.error(handleApiError(error));
     } finally {
-      setPendingActionId(null);
+      setBusy(null);
     }
   };
 
   const handleResetDefault = async () => {
+    if (!confirm("Stop using custom designs and go back to the built-in certificate?")) return;
+    setBusy("reset");
     try {
-      setPendingActionId("default");
       await certificateService.resetDefaultCertificateTemplate();
-      toast.success("Built-in default template restored");
+      toast.success("New certificates will use the built-in design");
       await fetchTemplates();
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to reset template"
-      );
+      toast.error(handleApiError(error));
     } finally {
-      setPendingActionId(null);
+      setBusy(null);
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!confirm("Delete this template? Active templates cannot be deleted.")) {
-      return;
-    }
-
+  const handleDelete = async (template: CertificateTemplate) => {
+    if (!confirm(`Delete "${template.name}"? This cannot be undone.`)) return;
+    setBusy(`delete-${template._id}`);
     try {
-      setPendingActionId(id);
-      await certificateService.deleteCertificateTemplate(id);
-      toast.success("Template deleted");
+      await certificateService.deleteCertificateTemplate(template._id);
+      toast.success("Design deleted");
+      if (draft.id === template._id) {
+        setDraft(EMPTY_DRAFT);
+        setDirty(false);
+        setSelectedKey(null);
+      }
       await fetchTemplates();
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : "Failed to delete template"
-      );
+      toast.error(handleApiError(error));
     } finally {
-      setPendingActionId(null);
+      setBusy(null);
     }
   };
+
+  const placedKeys = useMemo(() => new Set(draft.fields.map((f) => f.key)), [draft.fields]);
+
+  // ─── UI ──────────────────────────────────────────────────────────────────
 
   return (
     <div className="min-h-screen bg-gray-50 p-6">
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-gray-900">Certificate Templates</h1>
-        <p className="text-gray-600 mt-1">
-          Upload HTML or image-based certificate templates and control which design is active.
-        </p>
+      {/* Top bar */}
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-bold text-gray-900">Certificate Designer</h1>
+          <p className="truncate text-sm text-gray-600">
+            Upload your design, drag the fields where they belong, preview, then set it live.
+          </p>
+        </div>
+        <Input
+          value={draft.name}
+          onChange={(e) => updateDraft({ name: e.target.value })}
+          placeholder="Design name"
+          className="w-48 bg-white"
+          disabled={!draft.imageSrc}
+          aria-label="Design name"
+        />
+        <Button variant="outline" onClick={() => void handlePreview()} disabled={!draft.imageSrc || busy !== null}>
+          {busy === "preview" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Eye className="mr-2 h-4 w-4" />}
+          Preview
+        </Button>
+        <Button variant="outline" onClick={() => void handleSave()} disabled={!draft.imageSrc || busy !== null || (!dirty && Boolean(draft.id))}>
+          {busy === "save" ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+          {dirty || !draft.id ? "Save" : "Saved"}
+        </Button>
+        <Button
+          onClick={() => void handleActivate()}
+          disabled={!draft.imageSrc || busy !== null || (isDraftActive && !dirty)}
+        >
+          {busy?.startsWith("activate") ? (
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+          ) : (
+            <Check className="mr-2 h-4 w-4" />
+          )}
+          {isDraftActive && !dirty ? "In use" : "Use for new certificates"}
+        </Button>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        <div className="xl:col-span-2 space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Plus className="h-5 w-5" />
-                Create Template
-              </CardTitle>
-              <CardDescription>
-                Use the HTML template to place <span className="font-medium">{"{{userName}}"}</span> and <span className="font-medium">{"{{courseName}}"}</span> in the exact positions you want on the certificate.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleCreateTemplate} className="space-y-6">
-                <div>
-                  <Label htmlFor="name" className="font-medium">
-                    Template Name
-                  </Label>
-                  <Input
-                    id="name"
-                    value={form.name}
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, name: event.target.value }))
-                    }
-                    placeholder="e.g. Premium Dark Certificate"
-                    className="mt-2"
-                    required
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+        {/* Canvas */}
+        <div className="min-w-0">
+          <DesignerCanvas
+            imageSrc={draft.imageSrc}
+            imageWidth={draft.imageWidth}
+            imageHeight={draft.imageHeight}
+            fields={draft.fields}
+            selectedKey={selectedKey}
+            onSelect={setSelectedKey}
+            onMove={(key, x, y) => updateField(key, { x, y })}
+            onFile={(file) => void handleFile(file)}
+          />
+          {draft.imageSrc ? (
+            <p className="mt-2 text-xs text-gray-500">
+              Drag to move. Arrow keys nudge (Shift for bigger steps), Delete removes the selected field.
+              Sample text is shown – each learner&apos;s details replace it. {draft.imageWidth}×{draft.imageHeight}px.
+            </p>
+          ) : null}
+        </div>
+
+        {/* Tools */}
+        <aside className="space-y-4">
+          <Panel title="Fields">
+            <div className="space-y-1">
+              {FIELD_ORDER.map((key) => {
+                const placed = placedKeys.has(key);
+                const selected = selectedKey === key;
+                return (
+                  <div
+                    key={key}
+                    className={`flex items-center justify-between rounded-md px-2 py-1.5 text-sm ${
+                      selected ? "bg-blue-50 text-blue-900" : placed ? "text-gray-900" : "text-gray-500"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      className="flex-1 text-left disabled:cursor-not-allowed"
+                      disabled={!draft.imageSrc}
+                      onClick={() => (placed ? setSelectedKey(key) : addField(key))}
+                    >
+                      {FIELD_META[key].label}
+                    </button>
+                    {placed ? (
+                      <button
+                        type="button"
+                        aria-label={`Remove ${FIELD_META[key].label}`}
+                        className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700"
+                        onClick={() => removeField(key)}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`Add ${FIELD_META[key].label}`}
+                        className="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40"
+                        disabled={!draft.imageSrc}
+                        onClick={() => addField(key)}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </Panel>
+
+          {selectedField ? (
+            <Panel title={FIELD_META[selectedField.key].label}>
+              {selectedField.key === "qr" ? (
+                <SliderRow
+                  label="Size"
+                  value={selectedField.size ?? 0.1}
+                  min={0.04}
+                  max={0.3}
+                  step={0.005}
+                  format={(v) => `${Math.round(v * draft.imageWidth)}px`}
+                  onChange={(size) => updateField(selectedField.key, { size })}
+                />
+              ) : (
+                <div className="space-y-4">
+                  <div>
+                    <Label className="mb-1.5 block text-xs text-gray-600">Font</Label>
+                    <Segmented<TemplateFontFamily>
+                      value={selectedField.fontFamily ?? "serif"}
+                      options={[
+                        { value: "serif", label: "Serif" },
+                        { value: "sans", label: "Sans" },
+                        { value: "mono", label: "Mono" },
+                      ]}
+                      onChange={(fontFamily) => updateField(selectedField.key, { fontFamily })}
+                    />
+                  </div>
+
+                  <SliderRow
+                    label="Size"
+                    value={selectedField.fontSize ?? 0.03}
+                    min={0.006}
+                    max={0.12}
+                    step={0.001}
+                    format={(v) => `${Math.round(v * draft.imageWidth)}px`}
+                    onChange={(fontSize) => updateField(selectedField.key, { fontSize })}
                   />
-                </div>
 
-                <Tabs
-                  value={form.mode}
-                  onValueChange={(value) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      mode: value as CertificateTemplateMode,
-                    }))
-                  }
-                >
-                  <TabsList className="grid w-full grid-cols-3">
-                    <TabsTrigger value="default">Default</TabsTrigger>
-                    <TabsTrigger value="image">Image</TabsTrigger>
-                    <TabsTrigger value="html">HTML</TabsTrigger>
-                  </TabsList>
-
-                  <TabsContent value="default" className="pt-4 space-y-3">
-                    <div className="rounded-lg border border-dashed border-gray-300 bg-gray-50 p-4 text-sm text-gray-600">
-                      <div className="flex items-center gap-2 font-medium text-gray-900">
-                        <ShieldCheck className="h-4 w-4" />
-                        Built-in Default Template
-                      </div>
-                      <p className="mt-2">
-                        No upload is required. This uses the backend's default premium SVG.
-                      </p>
+                  <div className="flex items-center gap-2">
+                    <div className="flex gap-1">
+                      <IconToggle
+                        label="Bold"
+                        active={Boolean(selectedField.bold)}
+                        onClick={() => updateField(selectedField.key, { bold: !selectedField.bold })}
+                      >
+                        <Bold className="h-4 w-4" />
+                      </IconToggle>
+                      <IconToggle
+                        label="Italic"
+                        active={Boolean(selectedField.italic)}
+                        onClick={() => updateField(selectedField.key, { italic: !selectedField.italic })}
+                      >
+                        <Italic className="h-4 w-4" />
+                      </IconToggle>
                     </div>
-                  </TabsContent>
-
-                  <TabsContent value="image" className="pt-4 space-y-3">
-                    <div>
-                      <Label htmlFor="templateImage" className="font-medium">
-                        Background Image
-                      </Label>
-                      <div className="mt-2 flex items-center gap-3 rounded-lg border border-dashed border-gray-300 bg-white p-4">
-                        <ImageIcon className="h-5 w-5 text-blue-600 shrink-0" />
-                        <Input
-                          id="templateImage"
-                          type="file"
-                          accept="image/png,image/jpeg,image/jpg,image/webp"
-                          onChange={(event) => void handleFileUpload(event.target.files?.[0])}
-                          className="border-0 p-0 shadow-none"
-                        />
-                      </div>
-                      <p className="mt-2 text-xs text-gray-500">
-                        Recommended size: 1200x850 px. The certificate name should sit in the central hero area, and the domain/course should be just below it.
-                      </p>
+                    <div className="ml-auto flex gap-1">
+                      {(
+                        [
+                          ["left", AlignLeft],
+                          ["center", AlignCenter],
+                          ["right", AlignRight],
+                        ] as [TemplateTextAlign, typeof AlignLeft][]
+                      ).map(([align, Icon]) => (
+                        <IconToggle
+                          key={align}
+                          label={`Align ${align}`}
+                          active={(selectedField.align ?? "center") === align}
+                          onClick={() => updateField(selectedField.key, { align })}
+                        >
+                          <Icon className="h-4 w-4" />
+                        </IconToggle>
+                      ))}
                     </div>
-                    {form.backgroundImageBase64 ? (
-                      <p className="text-xs text-green-700">Image loaded and ready to upload.</p>
-                    ) : null}
-                  </TabsContent>
+                  </div>
 
-                  <TabsContent value="html" className="pt-4 space-y-4">
-                    <div>
-                      <Label htmlFor="htmlTemplate" className="font-medium">
-                        HTML Template
-                      </Label>
-                      <Textarea
-                        id="htmlTemplate"
-                        value={form.htmlTemplate}
-                        onChange={(event) =>
-                          setForm((prev) => ({ ...prev, htmlTemplate: event.target.value }))
-                        }
-                        placeholder={safePreviewHtml.trim()}
-                        className="mt-2 min-h-80 font-mono text-xs"
-                        required={form.mode === "html"}
+                  <div>
+                    <Label className="mb-1.5 block text-xs text-gray-600">Colour</Label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="color"
+                        value={selectedField.color ?? "#1a1a2e"}
+                        onChange={(e) => updateField(selectedField.key, { color: e.target.value })}
+                        className="h-9 w-12 cursor-pointer rounded border border-gray-200 bg-white p-0.5"
+                        aria-label="Text colour"
+                      />
+                      <Input
+                        value={selectedField.color ?? "#1a1a2e"}
+                        onChange={(e) => {
+                          const v = e.target.value.trim();
+                          if (/^#[0-9a-fA-F]{6}$/.test(v)) updateField(selectedField.key, { color: v });
+                        }}
+                        className="h-9 font-mono text-sm"
+                        maxLength={7}
                       />
                     </div>
+                  </div>
 
-                    <div className="rounded-lg border border-gray-200 bg-white p-4">
-                      <h3 className="flex items-center gap-2 text-sm font-semibold text-gray-900">
-                        <Code2 className="h-4 w-4" />
-                        Placement guidance
-                      </h3>
-                      <ul className="mt-3 space-y-2 text-sm text-gray-600">
-                        {htmlTemplateHints.map((hint) => (
-                          <li key={hint} className="flex gap-2">
-                            <span className="text-blue-600 shrink-0">•</span>
-                            <span>{hint}</span>
-                          </li>
-                        ))}
-                      </ul>
-                      <p className="mt-3 text-xs text-gray-500">
-                        Use <span className="font-mono">{"{{userName}}"}</span> for the learner name and <span className="font-mono">{"{{courseName}}"}</span> for the domain label.
-                      </p>
-                    </div>
-                  </TabsContent>
-                </Tabs>
+                  <div>
+                    <Label className="mb-1.5 block text-xs text-gray-600">Lines</Label>
+                    <Segmented<"1" | "2" | "3">
+                      value={String(selectedField.maxLines ?? 1) as "1" | "2" | "3"}
+                      options={[
+                        { value: "1", label: "1 line" },
+                        { value: "2", label: "2 lines" },
+                        { value: "3", label: "3 lines" },
+                      ]}
+                      onChange={(v) => updateField(selectedField.key, { maxLines: Number(v) })}
+                    />
+                  </div>
 
-                <div className="flex flex-wrap gap-3">
-                  <Button type="submit" disabled={saving} className="gap-2">
-                    {saving ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        Saving...
-                      </>
-                    ) : (
-                      <>
-                        <Upload className="h-4 w-4" />
-                        Save Template
-                      </>
-                    )}
-                  </Button>
-                  <Button type="button" variant="outline" onClick={resetForm}>
-                    Clear Form
-                  </Button>
-                </div>
-              </form>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <CardTitle>Saved Templates</CardTitle>
-                  <CardDescription>
-                    Activate one template to make it live for all future certificates.
-                  </CardDescription>
-                </div>
-                <Button variant="outline" onClick={() => void fetchTemplates()} className="gap-2">
-                  <RefreshCw className="h-4 w-4" />
-                  Refresh
-                </Button>
-              </div>
-            </CardHeader>
-            <CardContent>
-              {loading ? (
-                <div className="flex justify-center items-center py-12">
-                  <Loader2 className="h-8 w-8 animate-spin text-blue-600" />
-                </div>
-              ) : templates.length === 0 ? (
-                <div className="py-12 text-center text-gray-500">
-                  No templates created yet.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Name</TableHead>
-                        <TableHead>Mode</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead>Created</TableHead>
-                        <TableHead>Actions</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {templates.map((template) => (
-                        <TableRow key={template._id}>
-                          <TableCell className="font-medium text-gray-900">
-                            {template.name}
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant="outline" className={modeBadgeClass[template.mode]}>
-                              {modeLabel[template.mode]}
-                            </Badge>
-                          </TableCell>
-                          <TableCell>
-                            {template.isActive ? (
-                              <Badge className="bg-green-100 text-green-800 border-green-200">
-                                Active
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="bg-gray-100 text-gray-700">
-                                Inactive
-                              </Badge>
-                            )}
-                          </TableCell>
-                          <TableCell className="text-sm text-gray-600">
-                            {template.createdAt
-                              ? new Date(template.createdAt).toLocaleDateString()
-                              : "-"}
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap gap-2">
-                              {!template.isActive ? (
-                                <Button
-                                  size="sm"
-                                  onClick={() => void handleActivate(template._id)}
-                                  disabled={pendingActionId === template._id}
-                                >
-                                  {pendingActionId === template._id ? (
-                                    <Loader2 className="h-3 w-3 animate-spin" />
-                                  ) : (
-                                    <ShieldCheck className="h-3 w-3" />
-                                  )}
-                                  Activate
-                                </Button>
-                              ) : null}
-                              <Button
-                                size="sm"
-                                variant="destructive"
-                                onClick={() => void handleDelete(template._id)}
-                                disabled={pendingActionId === template._id}
-                              >
-                                {pendingActionId === template._id ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3 w-3" />
-                                )}
-                                Delete
-                              </Button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                  <SliderRow
+                    label="Max width"
+                    hint="Text wraps onto the allowed lines, then shrinks to fit"
+                    value={selectedField.maxWidth ?? 0.8}
+                    min={0.1}
+                    max={1}
+                    step={0.01}
+                    format={(v) => `${Math.round(v * 100)}%`}
+                    onChange={(maxWidth) => updateField(selectedField.key, { maxWidth })}
+                  />
                 </div>
               )}
-            </CardContent>
-          </Card>
-        </div>
 
-        <div className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Placement Guide</CardTitle>
-              <CardDescription>
-                Use these anchors so the certificate content lands in the correct visual area.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <ul className="space-y-3 text-sm text-gray-600">
-                <li className="flex gap-2">
-                  <span className="text-blue-600 font-bold shrink-0">•</span>
-                  <span>Put the learner name in the largest centered headline area.</span>
-                </li>
-                <li className="flex gap-2">
-                  <span className="text-blue-600 font-bold shrink-0">•</span>
-                  <span>Place the domain or course name directly below the name as a subtitle.</span>
-                </li>
-                <li className="flex gap-2">
-                  <span className="text-blue-600 font-bold shrink-0">•</span>
-                  <span>Keep certificate number and issue date in a bottom footer band.</span>
-                </li>
-                <li className="flex gap-2">
-                  <span className="text-blue-600 font-bold shrink-0">•</span>
-                  <span>For HTML mode, use the backend tokens exactly as shown.</span>
-                </li>
-              </ul>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Supported HTML Tokens</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 gap-2 text-sm font-mono text-gray-700">
-                <span>{"{{userName}}"}</span>
-                <span>{"{{courseName}}"}</span>
-                <span>{"{{certificateNumber}}"}</span>
-                <span>{"{{certificateId}}"}</span>
-                <span>{"{{issuedDate}}"}</span>
-                <span>{"{{startDate}}"}</span>
-                <span>{"{{endDate}}"}</span>
-                <span>{"{{qrDataUrl}}"}</span>
+              <div className="mt-4 flex gap-2 border-t border-gray-100 pt-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="flex-1"
+                  onClick={() => updateField(selectedField.key, { x: 0.5 })}
+                >
+                  Centre horizontally
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-red-600 hover:bg-red-50 hover:text-red-700"
+                  onClick={() => removeField(selectedField.key)}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
               </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle>Rendering Tip</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm text-gray-600 leading-6">
-                If you want the certificate to look balanced, keep the name near the visual center, the domain/course label below it, and the certificate number/date aligned near the bottom or signature area. That gives the backend a clear layout to render consistently.
+            </Panel>
+          ) : null}
+
+          {draft.imageSrc ? (
+            <Panel title="Background">
+              <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50">
+                <ImageUp className="h-4 w-4" />
+                Replace image
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleFile(file);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <p className="mt-2 text-xs text-gray-500">
+                Field positions are kept. Use an image with the same proportions.
               </p>
-            </CardContent>
-          </Card>
-        </div>
+            </Panel>
+          ) : null}
+
+          <Panel
+            title="Saved designs"
+            action={
+              <button
+                type="button"
+                onClick={newDesign}
+                className="flex items-center gap-1 text-xs font-medium text-blue-700 hover:text-blue-900"
+              >
+                <Plus className="h-3.5 w-3.5" /> New
+              </button>
+            }
+          >
+            {loadingList ? (
+              <div className="flex justify-center py-4">
+                <Loader2 className="h-5 w-5 animate-spin text-gray-400" />
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {templates.length === 0 ? (
+                  <p className="text-sm text-gray-500">No designs yet.</p>
+                ) : null}
+                {templates.map((template) => (
+                  <div
+                    key={template._id}
+                    className={`group flex items-center gap-2 rounded-md px-2 py-1.5 text-sm ${
+                      draft.id === template._id ? "bg-gray-100" : "hover:bg-gray-50"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      className="min-w-0 flex-1 text-left"
+                      onClick={() => openTemplate(template)}
+                    >
+                      <span className="block truncate text-gray-900">{template.name}</span>
+                      <span className="block text-xs text-gray-500">
+                        {template.isActive ? "Used for new certificates" : template.mode === "image" ? "Image design" : `${template.mode} template`}
+                      </span>
+                    </button>
+                    {!template.isActive ? (
+                      <button
+                        type="button"
+                        className="rounded p-1 text-gray-400 hover:bg-white hover:text-gray-800"
+                        aria-label={`Use ${template.name}`}
+                        title="Use for new certificates"
+                        disabled={busy !== null}
+                        onClick={() => void handleActivate(template._id)}
+                      >
+                        {busy === `activate-${template._id}` ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Check className="h-4 w-4" />
+                        )}
+                      </button>
+                    ) : null}
+                    {!template.isActive ? (
+                      <button
+                        type="button"
+                        className="rounded p-1 text-gray-400 hover:bg-white hover:text-red-600"
+                        aria-label={`Delete ${template.name}`}
+                        title="Delete"
+                        disabled={busy !== null}
+                        onClick={() => void handleDelete(template)}
+                      >
+                        {busy === `delete-${template._id}` ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-4 w-4" />
+                        )}
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+            {activeTemplate ? (
+              <button
+                type="button"
+                onClick={() => void handleResetDefault()}
+                disabled={busy !== null}
+                className="mt-3 flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-800"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Go back to the built-in design
+              </button>
+            ) : (
+              <p className="mt-3 text-xs text-gray-500">New certificates currently use the built-in design.</p>
+            )}
+          </Panel>
+        </aside>
       </div>
+
+      <Dialog open={Boolean(previewSrc)} onOpenChange={(open) => !open && setPreviewSrc(null)}>
+        <DialogContent className="max-w-5xl">
+          <DialogHeader>
+            <DialogTitle>Preview</DialogTitle>
+            <DialogDescription>
+              Rendered by the server exactly as learners will receive it, using sample details.
+            </DialogDescription>
+          </DialogHeader>
+          {previewSrc ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={previewSrc} alt="Certificate preview" className="w-full rounded-md ring-1 ring-gray-200" />
+          ) : null}
+        </DialogContent>
+      </Dialog>
     </div>
+  );
+}
+
+// ─── Small sidebar building blocks ──────────────────────────────────────────
+
+function Panel({
+  title,
+  action,
+  children,
+}: {
+  title: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="rounded-lg border border-gray-200 bg-white p-4">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-sm font-semibold text-gray-900">{title}</h2>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function SliderRow({
+  label,
+  hint,
+  value,
+  min,
+  max,
+  step,
+  format,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  format: (v: number) => string;
+  onChange: (v: number) => void;
+}) {
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <Label className="text-xs text-gray-600">{label}</Label>
+        <span className="font-mono text-xs text-gray-500">{format(value)}</span>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full accent-blue-600"
+        aria-label={label}
+      />
+      {hint ? <p className="mt-1 text-xs text-gray-400">{hint}</p> : null}
+    </div>
+  );
+}
+
+function Segmented<T extends string>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T;
+  options: { value: T; label: string }[];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="grid grid-cols-3 gap-1 rounded-md bg-gray-100 p-1">
+      {options.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          onClick={() => onChange(option.value)}
+          className={`rounded px-2 py-1 text-sm ${
+            value === option.value ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
+          }`}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function IconToggle({
+  label,
+  active,
+  onClick,
+  children,
+}: {
+  label: string;
+  active: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      title={label}
+      onClick={onClick}
+      className={`rounded-md border p-1.5 ${
+        active ? "border-blue-600 bg-blue-50 text-blue-700" : "border-gray-200 text-gray-600 hover:bg-gray-50"
+      }`}
+    >
+      {children}
+    </button>
   );
 }

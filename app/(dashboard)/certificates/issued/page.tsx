@@ -32,6 +32,7 @@ import {
   Download,
   ExternalLink,
   Loader2,
+  Mail,
   RefreshCw,
 } from "lucide-react";
 import {
@@ -39,21 +40,30 @@ import {
   type Certificate,
 } from "@/lib/services/certificate.service";
 import { handleApiError } from "@/lib/services/api.client";
+import { getDomainLabel } from "@/lib/constants/certificate-domains";
 
-const domainNames: Record<string, string> = {
-  "web-dev": "Web Development",
-  "app-dev": "App Development",
-  cloud: "Cloud Computing",
-  devops: "DevOps Engineering",
-  "machine-learning": "Machine Learning",
-  "data-science": "Data Science",
-};
+const getRecipient = (cert: Certificate) =>
+  cert.userId && typeof cert.userId === "object" ? cert.userId : null;
+
 
 export default function IssuedCertificatesPage() {
   const [certificates, setCertificates] = useState<Certificate[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedCertificate, setSelectedCertificate] = useState<Certificate | null>(null);
+  const [resending, setResending] = useState<string | null>(null);
+
+  const handleResendEmail = async (certificate: Certificate) => {
+    try {
+      setResending(certificate._id);
+      const result = await certificateService.resendCertificateEmail(certificate._id);
+      toast.success(result.message || "Certificate email sent");
+    } catch (err) {
+      toast.error(handleApiError(err));
+    } finally {
+      setResending(null);
+    }
+  };
 
   useEffect(() => {
     void fetchCertificates();
@@ -136,6 +146,7 @@ export default function IssuedCertificatesPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
+                    <TableHead>Recipient</TableHead>
                     <TableHead>Certificate ID</TableHead>
                     <TableHead>Certificate Number</TableHead>
                     <TableHead>Domain</TableHead>
@@ -147,6 +158,18 @@ export default function IssuedCertificatesPage() {
                   {certificates.map((cert) => (
                     <TableRow key={cert._id}>
                       <TableCell>
+                        {getRecipient(cert) ? (
+                          <div>
+                            <p className="font-medium text-gray-900">
+                              {getRecipient(cert)?.name || getRecipient(cert)?.identifier || "Unnamed user"}
+                            </p>
+                            <p className="text-xs text-gray-500">{getRecipient(cert)?.email}</p>
+                          </div>
+                        ) : (
+                          <p className="text-sm text-gray-400 italic">Deleted user</p>
+                        )}
+                      </TableCell>
+                      <TableCell>
                         <Badge variant="outline" className="font-mono">
                           {cert.certificateId}
                         </Badge>
@@ -154,7 +177,7 @@ export default function IssuedCertificatesPage() {
                       <TableCell className="font-mono text-sm">
                         {cert.certificateNumber}
                       </TableCell>
-                      <TableCell>{domainNames[cert.domain]}</TableCell>
+                      <TableCell>{getDomainLabel(cert.domain)}</TableCell>
                       <TableCell>
                         {new Date(cert.issuedAt).toLocaleDateString()}
                       </TableCell>
@@ -177,6 +200,20 @@ export default function IssuedCertificatesPage() {
                           >
                             <ExternalLink className="h-3 w-3" />
                             Verify
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => void handleResendEmail(cert)}
+                            disabled={resending === cert._id || !getRecipient(cert)?.email}
+                            className="flex items-center gap-1"
+                          >
+                            {resending === cert._id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Mail className="h-3 w-3" />
+                            )}
+                            Resend email
                           </Button>
                         </div>
                       </TableCell>
@@ -214,7 +251,7 @@ export default function IssuedCertificatesPage() {
                 <p className="font-medium text-gray-900">
                   {selectedCertificate.certificateNumber}
                 </p>
-                <p>{domainNames[selectedCertificate.domain]}</p>
+                <p>{getDomainLabel(selectedCertificate.domain)}</p>
               </div>
 
               <DialogFooter className="sm:justify-between">
