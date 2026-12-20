@@ -34,6 +34,8 @@ export interface TemplateField {
   maxWidth?: number;
   /** wrap onto up to this many lines (1–3) */
   maxLines?: number;
+  /** fixed text printed before the value, e.g. "Certificate No: " */
+  prefix?: string;
   size?: number;
 }
 
@@ -85,7 +87,7 @@ export const FIELD_META: Record<
   certificateNumber: {
     label: "Certificate no.",
     sample: "TAE-MLE-2026-000001",
-    defaults: { x: 0.5, y: 0.85, fontSize: 0.013, color: "#1f2937", fontFamily: "mono", align: "center", maxWidth: 0.4 },
+    defaults: { x: 0.5, y: 0.85, fontSize: 0.013, color: "#1f2937", fontFamily: "mono", align: "center", maxWidth: 0.4, prefix: "Certificate No: " },
   },
   certificateId: {
     label: "Verification ID",

@@ -180,7 +180,7 @@ export function DesignerCanvas({
             );
           }
 
-          const { fontSize, lines } = layoutText(meta.sample, field, displayWidth);
+          const { fontSize, lines } = layoutText(`${field.prefix ?? ""}${meta.sample}`, field, displayWidth);
           const translateX = field.align === "left" ? "0" : field.align === "right" ? "-100%" : "-50%";
           return (
             <div

@@ -564,6 +564,21 @@ export default function CertificateDesignerPage() {
                   </div>
 
                   <div>
+                    <Label htmlFor="field-prefix" className="mb-1.5 block text-xs text-gray-600">
+                      Text before value
+                    </Label>
+                    <Input
+                      id="field-prefix"
+                      value={selectedField.prefix ?? ""}
+                      onChange={(e) =>
+                        updateField(selectedField.key, { prefix: e.target.value.slice(0, 40) || undefined })
+                      }
+                      placeholder='e.g. "Certificate No: "'
+                      className="h-9 text-sm"
+                    />
+                  </div>
+
+                  <div>
                     <Label className="mb-1.5 block text-xs text-gray-600">Lines</Label>
                     <Segmented<"1" | "2" | "3">
                       value={String(selectedField.maxLines ?? 1) as "1" | "2" | "3"}
